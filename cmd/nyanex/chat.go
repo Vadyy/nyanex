@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,8 +18,14 @@ import (
 	"nyanex/internal/worker"
 )
 
-type chatAction struct{ Kind, Chat, Text, Model, Effort, Approval string }
-type message struct{ Role, Text, Output string }
+type chatAction struct {
+	Kind, Chat, Text, Model, Effort, Approval string
+	Images                                    [][]byte
+}
+type message struct {
+	Role, Text, Output string
+	Images             []string `json:",omitempty"`
+}
 type conversation struct {
 	ID, Title, Model, Effort string
 	Messages                 []message
@@ -44,11 +52,21 @@ func parseChat(b []byte) (chatAction, bool) {
 	if d.Decode(&c) != nil || d.Decode(new(any)) != io.EOF {
 		return c, false
 	}
+	if c.Kind != "send" && (len(c.Images) != 0 || len(b) > 64<<10) {
+		return c, false
+	}
 	switch c.Kind {
-	case "select", "approve", "decline", "stop", "compact", "renameChat", "deleteChat":
+	case "image", "select", "approve", "decline", "stop", "compact", "renameChat", "deleteChat":
 		return c, true
 	case "send":
-		return c, strings.TrimSpace(c.Text) != "" && len(c.Text) <= 32768
+		total := 0
+		for _, data := range c.Images {
+			total += len(data)
+			if len(data) == 0 || total > worker.MaxImageBytes {
+				return c, false
+			}
+		}
+		return c, (strings.TrimSpace(c.Text) != "" || total > 0) && len(c.Images) <= 4 && len(c.Text) <= 32768
 	}
 	return c, false
 }
@@ -59,8 +77,8 @@ func (h *Hub) chat(ctx context.Context, cancel context.CancelFunc, ws *websocket
 		return errors.New("Start the receiver in Codex desktop mode.")
 	}
 	vm.Chat = true
-	ws.SetReadLimit(64 << 10)
-	actions := make(chan chatAction, 8)
+	ws.SetReadLimit(maxChatFrame)
+	actions := make(chan chatAction, 2)
 	go func() {
 		defer cancel()
 		for {
@@ -80,7 +98,7 @@ func (h *Hub) chat(ctx context.Context, cancel context.CancelFunc, ws *websocket
 		}
 	}()
 	send := func(v object) {
-		wctx, stop := context.WithTimeout(ctx, 5*time.Second)
+		wctx, stop := context.WithTimeout(ctx, 60*time.Second)
 		defer stop()
 		b, _ := json.Marshal(v)
 		if ws.Write(wctx, websocket.MessageText, b) != nil {
@@ -107,6 +125,7 @@ func (h *Hub) chat(ctx context.Context, cancel context.CancelFunc, ws *websocket
 	if os.MkdirAll(filepath.Dir(path), 0700) != nil {
 		return errors.New("Cannot open chat storage.")
 	}
+	images := chatImages(filepath.Join(h.dir, "chats", id+".images"))
 	var chats history
 	if err = load(path, &chats); err != nil && !os.IsNotExist(err) {
 		return errors.New("Cannot read saved chats.")
@@ -121,13 +140,15 @@ func (h *Hub) chat(ctx context.Context, cancel context.CancelFunc, ws *websocket
 		}
 		return nil
 	}
-	send(object{"kind": "ready", "controls": true, "models": models, "chats": chats.summaries()})
+	send(object{"kind": "ready", "controls": true, "images": true, "models": models, "chats": chats.summaries()})
 	status("Ready")
 	var compactID string
 	var manual bool
 	var timeout <-chan time.Time
 	var thread, turn, startID, approval, command string
 	var callID any
+	var imagePath string
+	pendingImages := map[string]string{}
 	var allow, executing bool
 	var vmCancel context.CancelFunc
 	var vmDone chan error
@@ -158,23 +179,60 @@ func (h *Hub) chat(ctx context.Context, cancel context.CancelFunc, ws *websocket
 					}
 				}, func([]byte) error { return errors.New("unexpected terminal data") })
 			}()
+		} else if imagePath != "" {
+			status("Viewing image")
 		} else {
 			status("Running command")
 		}
 		executing = true
-		input <- worker.Input{Data: []byte(command)}
+		if imagePath != "" {
+			input <- worker.Input{ImagePath: imagePath}
+		} else {
+			input <- worker.Input{Data: []byte(command)}
+		}
 	}
 	snapshot := func() {
 		send(object{"kind": "history", "live": thread != "", "chat": current, "chats": chats.summaries()})
 	}
-	finishTool := func(result string) {
-		app.answer(callID, result)
-		current.Messages = append(current.Messages, message{"command", command, result})
+	finishTool := func(result string, data ...[]byte) {
+		ids, urls, err := images.attach(current.ID, data)
+		if err != nil {
+			result = err.Error()
+		}
+		app.answer(callID, result, urls...)
+		current.Messages = append(current.Messages, message{Role: "command", Text: command, Output: result, Images: ids})
+		imagePath = ""
 		callID = nil
 		approval = ""
 		executing = false
-		send(object{"kind": "result", "text": result, "command": command})
+		send(object{"kind": "result", "text": result, "command": command, "images": ids})
+		for _, id := range ids {
+			images.emit(send, current.ID, id, false)
+		}
 		status("Thinking")
+	}
+	generated := func(chat, result string) error {
+		i := chats.find(chat)
+		if i < 0 {
+			return nil
+		}
+		c := &chats[i]
+		m := message{Role: "image", Text: "Generated image unavailable"}
+		if data, err := decodeGeneratedImage(result); err == nil {
+			if id, _, err := images.store(chat, data); err == nil {
+				m.Text = "Generated image"
+				m.Images = []string{id}
+			}
+		}
+		index := len(c.Messages)
+		c.Messages = append(c.Messages, m)
+		if c == current {
+			send(object{"kind": "message", "index": index, "role": m.Role, "text": m.Text, "images": m.Images})
+			for _, id := range m.Images {
+				images.emit(send, chat, id, false)
+			}
+		}
+		return persist()
 	}
 	var items map[string]int
 	reset := func() {
@@ -203,6 +261,10 @@ func (h *Hub) chat(ctx context.Context, cancel context.CancelFunc, ws *websocket
 			status("Ready")
 		case c := <-actions:
 			switch c.Kind {
+			case "image":
+				if current.hasImage(c.Text) && c.Chat == current.ID {
+					images.emit(send, current.ID, c.Text, true)
+				}
 			case "renameChat", "deleteChat":
 				i := chats.find(c.Chat)
 				reject := func(text string) { send(object{"kind": "editError", "text": text}) }
@@ -239,6 +301,11 @@ func (h *Hub) chat(ctx context.Context, cancel context.CancelFunc, ws *websocket
 				if err := persist(); err != nil {
 					return err
 				}
+				if removed != "" {
+					if err := os.RemoveAll(filepath.Join(string(images), removed)); err != nil {
+						return errors.New("Chat deleted, but could not remove its images.")
+					}
+				}
 				send(object{"kind": "edited", "chats": chats.summaries(), "removed": removed})
 			case "compact":
 				if turn != "" || thread == "" || current == nil || current.ID != c.Chat {
@@ -261,19 +328,43 @@ func (h *Hub) chat(ctx context.Context, cancel context.CancelFunc, ws *websocket
 					current = &chats[i]
 				}
 				snapshot()
+				if current != nil {
+					for _, m := range current.Messages {
+						for _, id := range m.Images {
+							images.emit(send, current.ID, id, false)
+						}
+					}
+				}
 			case "send":
 				if turn != "" || (current == nil && c.Chat != "") || (current != nil && current.ID != c.Chat) {
 					continue
 				}
-				if !slices.ContainsFunc(models, func(m modelChoice) bool { return m.ID == c.Model && m.accepts(c.Effort) }) {
+				model := slices.IndexFunc(models, func(m modelChoice) bool { return m.ID == c.Model && m.accepts(c.Effort) })
+				if model < 0 {
 					return errors.New("Choose a supported model and reasoning effort.")
 				}
+				if len(c.Images) > 0 && len(models[model].InputModalities) > 0 && !slices.Contains(models[model].InputModalities, "image") {
+					send(object{"kind": "sendError", "text": "Choose a model with image support."})
+					continue
+				}
+				chatID := c.Chat
 				if current == nil {
-					if len(chats) >= 256 {
-						return errors.New("Project chat limit reached.")
-					}
+					chatID = newID()
+				}
+				if current == nil && len(chats) >= 256 {
+					return errors.New("Project chat limit reached.")
+				}
+				ids, urls, err := images.attach(chatID, c.Images)
+				if err != nil {
+					send(object{"kind": "sendError", "text": err.Error()})
+					continue
+				}
+				if current == nil {
 					title := []rune(strings.Join(strings.Fields(c.Text), " "))
-					chats = append(history{{ID: newID(), Title: string(title[:min(len(title), 64)])}}, chats...)
+					if len(title) == 0 {
+						title = []rune("Image")
+					}
+					chats = append(history{{ID: chatID, Title: string(title[:min(len(title), 64)])}}, chats...)
 					current = &chats[0]
 				}
 				prompt := c.Text
@@ -284,21 +375,26 @@ func (h *Hub) chat(ctx context.Context, cancel context.CancelFunc, ws *websocket
 					status("Starting conversation")
 					thread, err = app.thread(ctx, c.Model)
 					if err != nil {
+						images.discard(chatID, ids)
 						return err
 					}
 					prompt = current.resumePrompt(prompt)
 				}
 				current.Model = c.Model
 				current.Effort = c.Effort
-				current.Messages = append(current.Messages, message{"user", c.Text, ""})
+				current.Messages = append(current.Messages, message{Role: "user", Text: c.Text, Images: ids})
 				if err := persist(); err != nil {
+					images.discard(chatID, ids)
 					return err
 				}
 				snapshot()
+				for _, id := range ids {
+					images.emit(send, current.ID, id, false)
+				}
 				status("Thinking")
 				items = map[string]int{}
 				turn = "pending"
-				startID = app.startTurn(thread, prompt, c.Effort)
+				startID = app.startTurn(thread, prompt, c.Effort, urls...)
 			case "approve", "decline":
 				if approval == "" || approval != c.Approval || executing {
 					continue
@@ -350,6 +446,15 @@ func (h *Hub) chat(ctx context.Context, cancel context.CancelFunc, ws *websocket
 			}
 		case e := <-events:
 			switch e.Kind {
+			case "image":
+				if executing && imagePath != "" {
+					data, err := base64.StdEncoding.DecodeString(e.Text)
+					if err != nil {
+						finishTool("Invalid image response")
+					} else {
+						finishTool("exit 0\nViewed image", data)
+					}
+				}
 			case "shell":
 				if executing {
 					finishTool(clean(e.Text))
@@ -360,11 +465,23 @@ func (h *Hub) chat(ctx context.Context, cancel context.CancelFunc, ws *websocket
 				h.mu.Unlock()
 				send(object{"kind": "usage", "text": e.Text})
 			case "activity":
-				status("Running command")
+				if imagePath != "" {
+					status("Viewing image")
+				} else {
+					status("Running command")
+				}
 			}
 		case e, ok := <-app.events:
 			if !ok {
 				return errors.New("Codex disconnected. Reopen the project.")
+			}
+			if req, ok := e.ID.(string); ok && e.Method == "" && pendingImages[req] != "" {
+				chat := pendingImages[req]
+				delete(pendingImages, req)
+				if err := generated(chat, e.Result.Result); err != nil {
+					return err
+				}
+				continue
 			}
 			if compactID != "" && e.ID == compactID && e.Method == "" {
 				compactID = ""
@@ -389,7 +506,9 @@ func (h *Hub) chat(ctx context.Context, cancel context.CancelFunc, ws *websocket
 			}
 			p := e.Params
 			if e.Method != "" && e.ID != nil {
-				if manual || e.Method != "item/tool/call" || p.ThreadID != thread || p.TurnID != turn || turn == "" || p.Tool != "vm_shell" || p.Arguments.Command == "" || len(p.Arguments.Command) > 64<<10 {
+				view := p.Tool == "vm_view_image" && p.Arguments.Path != "" && len(p.Arguments.Path) <= 4096 && clean(p.Arguments.Path) == p.Arguments.Path
+				shell := p.Tool == "vm_shell" && p.Arguments.Command != "" && len(p.Arguments.Command) <= 64<<10
+				if manual || e.Method != "item/tool/call" || p.ThreadID != thread || p.TurnID != turn || turn == "" || (!view && !shell) {
 					app.deny(e.ID)
 					continue
 				}
@@ -398,6 +517,10 @@ func (h *Hub) chat(ctx context.Context, cancel context.CancelFunc, ws *websocket
 					continue
 				}
 				command = p.Arguments.Command
+				if view {
+					imagePath = p.Arguments.Path
+					command = "vm_view_image " + strconv.Quote(imagePath)
+				}
 				callID = e.ID
 				approval = newID()
 				send(object{"kind": "command", "text": command, "approval": approval, "confirm": !allow})
@@ -422,6 +545,17 @@ func (h *Hub) chat(ctx context.Context, cancel context.CancelFunc, ws *websocket
 				turn = p.Turn.ID
 			}
 			if p.TurnID != "" && p.TurnID != turn {
+				continue
+			}
+			if e.Method == "item/completed" && p.Item.Type == "imageGeneration" {
+				var result string
+				_ = json.Unmarshal(p.Item.Result, &result)
+				if result == "" && p.Item.FileID != "" {
+					req := app.request("thread/images/read", object{"threadId": thread, "turnId": turn, "itemId": p.Item.ID, "index": 0})
+					pendingImages[req] = current.ID
+				} else if err := generated(current.ID, result); err != nil {
+					return err
+				}
 				continue
 			}
 			if p.Item.Type == "contextCompaction" {

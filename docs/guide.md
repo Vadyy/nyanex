@@ -28,22 +28,28 @@ Keep the two executables in `bin/desktop` together on the client. The GUI commun
 4. Compare the device fingerprint with the receiver using **p**. Press **a** on the receiver to approve. Request a project in the GUI, approve that request on the receiver and open the project.
 5. Choose a model and effort in the composer. Press Enter to send or Shift+Enter for a line break. Expand command rows to read the output. The right panel shows available token counts and VM activity. Use **Stop** to interrupt a turn. Switching chats requires the current turn to finish or stop.
 
+### Images in chat
+
+Update both the desktop and receiver and restart the receiver. Copy an image, focus the chat box and press **Ctrl + V**. Add text if you like, then press **Enter**. Click **×** to remove a draft image. Paste up to four images totaling 8 MiB per message. Each can be up to 8192 pixels per side and 16 megapixels. PNG and JPEG are sent directly. The client converts WebP, GIF and BMP clipboard images to a still PNG.
+
+Codex can use `vm_view_image` to inspect and show PNG or JPEG files, including screenshots, from `/work` or `/tmp` inside the project VM. It follows the same approval settings as commands. Merely writing a file in a shell does not transfer it. Click a thumbnail for a larger view, press **Esc** to return or choose **Attach to message** to send it again. Old images stay visible when you reopen a chat. A fresh Codex thread receives only the text replay until you attach images again.
+
 ### Desktop controls
 
 - Hover the composer ring to see the latest context percentage and token count (for example, **62% used · 160k/258.4k tokens**). The percentage reflects the latest model request. The ring stays empty until the receiver reports usage.
 - Codex decides when to compact long conversations. Click the ring or send `/compact` to compact a live, idle chat manually. Watch the activity line for progress. A completion marker stays in the transcript. Compacting uses Codex and can consume usage. Opening an old chat creates a live context on the next message.
-- Use **…** beside a project or chat to rename or delete it. Close a project before editing it. Deleting a chat removes its transcript and recap. **Deleting a project also removes its VM disk and files.** Both require confirmation.
+- Use **…** beside a project or chat to rename or delete it. Close a project before editing it. Deleting a chat removes its transcript, recap and stored images. **Deleting a project also removes its VM disk and files.** Both require confirmation.
 - Press **Ctrl + +** (or **Ctrl + =**) and **Ctrl + −** to scale the interface from 70% to 160%. **Ctrl + 0** resets it. Zoom applies to the current app session.
 
 Chat works before VM setup. For commands, prepare the VM below. The first approved command boots it. Each command runs as an unprivileged guest in a fresh Bash process in `/work`, with a two-minute timeout and 32 KiB of combined output. Files persist on the project disk. **Allow this session** authorizes further commands across chats until you leave that project. Closing the project or revoking access stops the VM. The receiver permits one open project at a time.
 
 ## Codex and chat privacy
 
-The receiver launches [Codex app-server](https://developers.openai.com/codex/app-server/) over stdio, using the CLI's managed ChatGPT sign-in. Clients can spend your plan allowance. Nyanex does not measure or guarantee any savings. Only pair devices you trust. Prompts, relevant project data and tool results go to OpenAI.
+The receiver launches [Codex app-server](https://developers.openai.com/codex/app-server/) over stdio, using the CLI's managed ChatGPT sign-in. Clients can spend your plan allowance. Nyanex does not measure or guarantee any savings. Only pair devices you trust. Prompts, pasted images you send, relevant project data and tool results including viewed images go to OpenAI.
 
-The receiver checks the pinned TLS device and project approval before opening chat. It accepts a small set of Nyanex actions. It creates ephemeral Codex threads, requires confirmation of isolated dynamic tools and exposes a single project VM shell. It never offers clients a general Codex RPC proxy, cloud history browser, host shell or account credentials. Experimental CLI protocol changes may require an update.
+The receiver checks the pinned TLS device and project approval before opening chat. It accepts a small set of Nyanex actions. It creates ephemeral Codex threads, requires confirmation of isolated dynamic tools and exposes a project VM shell and an image viewer. It never offers clients a general Codex RPC proxy, cloud history browser, host shell or account credentials. Experimental CLI protocol changes may require an update.
 
-The receiver keeps per-project transcripts, including command output, in `$XDG_CONFIG_HOME/nyanex/host/chats/<project-id>.json` (normally under `~/.config`). Treat these files and backups as sensitive. The sidebar lists only that project's Nyanex chats. The receiver stores a bounded recap alongside the transcript, separate from the guest filesystem and personal Codex history. It extracts the initial request, selected notes, recent exchanges and tool outcomes locally without another model request. The paired client gets the selected conversation through the receiver.
+The receiver keeps per-project transcripts, including command output, in `$XDG_CONFIG_HOME/nyanex/host/chats/<project-id>.json` (normally under `~/.config`). It keeps originals and previews in the adjacent `<project-id>.images` directory. Treat these files and backups as sensitive. The sidebar lists only that project's Nyanex chats. The receiver stores a bounded recap alongside the transcript, separate from the guest filesystem and personal Codex history. It extracts the initial request, selected notes, recent exchanges and tool outcomes locally without another model request. The paired client gets the selected conversation through the receiver.
 
 Switching chats, changing models or reconnecting starts a fresh ephemeral thread on the next send. Nyanex includes up to 64,000 bytes of recent user and assistant messages and a recap of older or compacted material when needed. This context goes to OpenAI with the next request. Recaps can omit details. The original transcript remains readable. Raw tool output and reasoning are excluded from replay. The UI shows reasoning summaries only when Codex supplies them.
 

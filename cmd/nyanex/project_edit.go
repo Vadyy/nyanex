@@ -18,7 +18,7 @@ func (h *Hub) removeProject(p Project) (err error) {
 	if err != nil {
 		return err
 	}
-	paths := []string{filepath.Join(h.dir, "projects", p.ID), filepath.Join(h.dir, "chats", p.ID+".json")}
+	paths := []string{filepath.Join(h.dir, "projects", p.ID), filepath.Join(h.dir, "chats", p.ID+".json"), filepath.Join(h.dir, "chats", p.ID+".images")}
 	var moved []string
 	for _, path := range paths {
 		err = os.Rename(path, filepath.Join(tmp, filepath.Base(path)))

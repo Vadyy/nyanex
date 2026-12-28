@@ -442,7 +442,11 @@ func (v VM) Run(ctx context.Context, id string, input <-chan Input, emit func(Ev
 	}
 	defer stopGateway()
 	scan := bufio.NewScanner(terminal)
-	scan.Buffer(make([]byte, 8192), 2<<20)
+	limit := 2 << 20
+	if v.Chat {
+		limit = 12 << 20
+	}
+	scan.Buffer(make([]byte, 8192), limit)
 	type frame struct {
 		Event
 		Data []byte
@@ -495,6 +499,11 @@ func (v VM) Run(ctx context.Context, id string, input <-chan Input, emit func(Ev
 			return fmt.Errorf("worker disconnected: %w", err)
 		}
 		switch e.Kind {
+		case "image":
+			if !v.Chat || len(e.Text) > (MaxImageBytes+2)/3*4 {
+				return errors.New("invalid image result")
+			}
+			emit(e.Event)
 		case "shell":
 			if !v.Chat || len(e.Text) > 128<<10 {
 				return errors.New("invalid shell result")

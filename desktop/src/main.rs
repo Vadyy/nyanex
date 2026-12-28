@@ -1,5 +1,8 @@
 mod bridge;
+mod images;
 mod view;
+use images::{Draft, Preview};
+use std::sync::Arc;
 
 use bridge::Bridge;
 use gpui_kit::{
@@ -22,6 +25,7 @@ struct Message {
     role: String,
     text: String,
     output: String,
+    images: Vec<String>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
@@ -73,7 +77,12 @@ struct Session {
     live: bool,
     edit: Option<Edit>,
     clear_composer: bool,
-    drafts: HashMap<String, String>,
+    drafts: HashMap<String, Draft>,
+    supports_images: bool,
+    attachments: Vec<Arc<Image>>,
+    sending_images: bool,
+    thumbnails: HashMap<String, Arc<Image>>,
+    preview: Option<Preview>,
     update: Option<u64>,
     managed: bool,
     can_back: bool,
@@ -255,6 +264,7 @@ impl Desktop {
             }
             "ready" => {
                 s.controls = v["controls"] == true;
+                s.supports_images = v["images"] == true;
                 s.models = serde_json::from_value(v["models"].clone()).unwrap_or_default();
                 s.chats = serde_json::from_value(v["chats"].clone()).unwrap_or_default();
                 s.loading = false;
@@ -281,6 +291,8 @@ impl Desktop {
                         s.drafts.remove(&removed);
                         if s.chat.id == removed {
                             s.chat = Chat::default();
+                            s.attachments.clear();
+                            s.thumbnails.clear();
                             s.live = false;
                             s.tokens = Value::Null;
                             s.expanded.clear();
@@ -292,7 +304,18 @@ impl Desktop {
                     }
                 }
             }
+            "image" => s.receive_image(&v),
+            "sendError" => {
+                s.sending_images = false;
+                s.active = None;
+                s.error = text;
+            }
             "history" => {
+                if s.sending_images {
+                    s.sending_images = false;
+                    s.attachments.clear();
+                    s.clear_composer = true;
+                }
                 s.live = v["live"] == true;
                 if !s.live && s.controls {
                     s.tokens = Value::Null
@@ -324,6 +347,7 @@ impl Desktop {
                 if i == messages.len() {
                     messages.push(Message {
                         role: string(&v["role"]),
+                        images: serde_json::from_value(v["images"].clone()).unwrap_or_default(),
                         ..Default::default()
                     })
                 }
@@ -350,6 +374,7 @@ impl Desktop {
                     role: "command".into(),
                     text: string(&v["command"]),
                     output: text,
+                    images: serde_json::from_value(v["images"].clone()).unwrap_or_default(),
                 });
                 s.command.clear();
                 s.approval.clear();
@@ -458,10 +483,10 @@ impl Desktop {
             }
             Page::Conversation => {
                 let text = self.composer.read(cx).value().trim().to_owned();
-                if text.is_empty() || s.models.is_empty() {
+                if (text.is_empty() && s.attachments.is_empty()) || s.models.is_empty() {
                     return;
                 }
-                if text == "/compact" {
+                if text == "/compact" && s.attachments.is_empty() {
                     if !s.live || !s.controls {
                         s.error =
                             "Send a message to start a live context before compacting.".into();
@@ -483,9 +508,14 @@ impl Desktop {
                 s.active = Some(Instant::now());
                 s.menu = None;
                 s.drafts.remove(&s.chat.id);
-                let req = json!({"kind":"send","text":text,"model":s.models[s.model].model,"effort":s.effort,"chat":s.chat.id});
+                let mut req = json!({"kind":"send","text":text,"model":s.models[s.model].model,"effort":s.effort,"chat":s.chat.id});
+                if s.attachments.is_empty() {
+                    self.composer.update(cx, |i, cx| i.set_value("", win, cx));
+                } else {
+                    s.sending_images = true;
+                    req["images"] = json!(images::encode(&s.attachments));
+                }
                 self.send(req);
-                self.composer.update(cx, |i, cx| i.set_value("", win, cx));
             }
             _ => {}
         }

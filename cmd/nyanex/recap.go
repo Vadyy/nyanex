@@ -96,6 +96,7 @@ func recent(messages []message) (int, []string) {
 		if m.Role != "user" && m.Role != "assistant" {
 			continue
 		}
+		m.Images = nil // Local attachment IDs have no meaning to Codex.
 		b, _ := json.Marshal(m)
 		if len(b) > left {
 			start = i + 1

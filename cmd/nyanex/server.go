@@ -347,6 +347,12 @@ func (h *Hub) attach(w http.ResponseWriter, r *http.Request, device string) {
 	defer h.wg.Done()
 	defer cancel()
 	defer ws.CloseNow()
+	chat := r.URL.Path == "/v1/chat"
+	pingTimeout := 5 * time.Second
+	if chat {
+		// A pong can queue behind a multi-megabyte image on a slow uplink.
+		pingTimeout = 60 * time.Second
+	}
 	go func() {
 		tick := time.NewTicker(4 * time.Second)
 		defer tick.Stop()
@@ -355,7 +361,7 @@ func (h *Hub) attach(w http.ResponseWriter, r *http.Request, device string) {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				probe, stop := context.WithTimeout(ctx, 5*time.Second)
+				probe, stop := context.WithTimeout(ctx, pingTimeout)
 				e := ws.Ping(probe)
 				stop()
 				if e != nil {
@@ -370,7 +376,6 @@ func (h *Hub) attach(w http.ResponseWriter, r *http.Request, device string) {
 			}
 		}
 	}()
-	chat := r.URL.Path == "/v1/chat"
 	if chat {
 		err = h.chat(ctx, cancel, ws, id, t)
 	} else {

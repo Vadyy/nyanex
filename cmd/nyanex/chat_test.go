@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -42,6 +43,7 @@ func TestFakeCodex(t *testing.T) {
 	}
 	enc := json.NewEncoder(os.Stdout)
 	scan := bufio.NewScanner(os.Stdin)
+	scan.Buffer(nil, maxChatFrame)
 	for scan.Scan() {
 		var r struct {
 			ID     any
@@ -49,6 +51,8 @@ func TestFakeCodex(t *testing.T) {
 			Params struct {
 				Ephemeral, IsolatedDynamicTools bool
 				ThreadID, Effort                string
+				Input                           []struct{ Type, URL string }
+				DynamicTools                    []struct{ Name string }
 			}
 			Result struct{ Success bool }
 		}
@@ -65,7 +69,7 @@ func TestFakeCodex(t *testing.T) {
 		case "model/list":
 			respond(object{"data": []object{{"model": "demo", "displayName": "Demo", "defaultReasoningEffort": "high", "supportedReasoningEfforts": []object{{"reasoningEffort": "high", "description": "PRIVATE"}}}}})
 		case "thread/start":
-			if !r.Params.Ephemeral || !r.Params.IsolatedDynamicTools {
+			if !r.Params.Ephemeral || !r.Params.IsolatedDynamicTools || len(r.Params.DynamicTools) != 2 || r.Params.DynamicTools[1].Name != "vm_view_image" {
 				os.Exit(2)
 			}
 			respond(object{"thread": object{"id": "PRIVATE", "ephemeral": true, "path": nil}, "modelProvider": "openai", "isolatedDynamicTools": true})
@@ -82,9 +86,22 @@ func TestFakeCodex(t *testing.T) {
 				os.Exit(2)
 			}
 			respond(object{"turn": object{"id": "turn"}})
+			if r.Params.Input[0].Type == "image" {
+				result, ok := strings.CutPrefix(r.Params.Input[0].URL, "data:image/png;base64,")
+				if !ok {
+					os.Exit(2)
+				}
+				enc.Encode(object{"method": "item/completed", "params": object{"threadId": "PRIVATE", "turnId": "turn", "item": object{"id": "generated", "type": "imageGeneration", "result": result, "savedPath": "PRIVATE"}}})
+				enc.Encode(object{"id": 78, "method": "item/tool/call", "params": object{"threadId": "PRIVATE", "turnId": "turn", "tool": "vm_view_image", "arguments": object{"path": "/work/test.png"}}})
+				continue
+			}
 			enc.Encode(object{"method": "item/agentMessage/delta", "params": object{"threadId": "other", "turnId": "turn", "delta": "PRIVATE"}})
 			enc.Encode(object{"id": 77, "method": "item/tool/call", "params": object{"threadId": "PRIVATE", "turnId": "turn", "tool": "vm_shell", "arguments": object{"command": "pwd"}}})
 		case "":
+			if r.ID == float64(78) && !r.Result.Success {
+				enc.Encode(object{"method": "turn/completed", "params": object{"threadId": "PRIVATE", "turn": object{"id": "turn", "status": "completed"}}})
+				continue
+			}
 			if r.ID != float64(77) || r.Result.Success {
 				os.Exit(2)
 			}
@@ -247,11 +264,51 @@ func TestDesktopSession(t *testing.T) {
 	}
 	send(object{"kind": "compact", "chat": chat})
 	read("done")
+	ws.SetReadLimit(maxChatFrame)
+	png, err := os.ReadFile("rofi-cat.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	send(object{"kind": "send", "model": "demo", "chat": chat, "effort": "high", "images": [][]byte{[]byte("not a picture")}})
+	read("sendError")
+	send(object{"kind": "send", "model": "demo", "chat": chat, "effort": "high", "images": [][]byte{png}})
+	read("history")
+	preview := read("image")
+	if preview["full"] != false || preview["chat"] != chat {
+		t.Fatal("missing preview")
+	}
+	if m := read("message"); m["role"] != "image" || m["index"] != float64(6) {
+		t.Fatal(m)
+	}
+	generated := read("image")
+	if generated["id"] == preview["id"] {
+		t.Fatal("duplicate ID")
+	}
+	view := read("command")
+	if view["confirm"] != true || view["text"] != `vm_view_image "/work/test.png"` {
+		t.Fatal(view)
+	}
+	send(object{"kind": "decline", "approval": view["approval"]})
+	read("result")
+	read("done")
+	send(object{"kind": "select", "chat": chat})
+	read("history")
+	read("image")
+	read("image")
+	send(object{"kind": "image", "chat": chat, "text": "../identity"})
+	send(object{"kind": "image", "chat": "foreign", "text": preview["id"]})
+	send(object{"kind": "image", "chat": chat, "text": generated["id"]})
+	if full := read("image"); full["full"] != true || full["id"] != generated["id"] || full["data"] != base64.StdEncoding.EncodeToString(png) {
+		t.Fatal("incorrect original")
+	}
 	send(object{"kind": "deleteChat", "chat": chat, "text": "hi"})
 	read("editError")
 	send(object{"kind": "deleteChat", "chat": chat, "text": "revised"})
 	if read("edited")["removed"] != chat {
 		t.Fatal("wrong chat removed")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "chats", id+".images", chat)); !os.IsNotExist(err) {
+		t.Fatal("chat attachments left behind")
 	}
 	var left history
 	if err := load(filepath.Join(dir, "chats", id+".json"), &left); err != nil || len(left) != 0 {

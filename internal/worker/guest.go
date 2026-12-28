@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +22,11 @@ import (
 )
 
 type Event struct{ Kind, Text string }
+
+const MaxImageBytes = 8 << 20
+
 type Input struct {
+	ImagePath  string `json:",omitempty"`
 	Data       []byte
 	Rows, Cols uint16
 	Stop       bool
@@ -29,7 +34,7 @@ type Input struct {
 }
 
 func (i Input) Valid() bool {
-	return len(i.Data) <= 8192 && ((i.Rows == 0 && i.Cols == 0) || (i.Rows > 0 && i.Cols > 0 && i.Rows <= 500 && i.Cols <= 1000))
+	return i.ImagePath == "" && len(i.Data) <= 8192 && ((i.Rows == 0 && i.Cols == 0) || (i.Rows > 0 && i.Cols > 0 && i.Rows <= 500 && i.Cols <= 1000))
 }
 
 type request struct {
@@ -370,7 +375,7 @@ func bridgeInference(local net.Listener, mux *yamux.Session) {
 func projectShell(proxy string, dec *json.Decoder, enc *json.Encoder) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmds := make(chan string)
+	cmds := make(chan Input)
 	go func() {
 		defer cancel()
 		for {
@@ -379,7 +384,7 @@ func projectShell(proxy string, dec *json.Decoder, enc *json.Encoder) error {
 				return
 			}
 			select {
-			case cmds <- string(i.Data):
+			case cmds <- i:
 			case <-ctx.Done():
 				return
 			}
@@ -389,7 +394,20 @@ func projectShell(proxy string, dec *json.Decoder, enc *json.Encoder) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case command := <-cmds:
+		case req := <-cmds:
+			if req.ImagePath != "" {
+				data, err := readGuestImage(req.ImagePath)
+				if err != nil {
+					err = enc.Encode(Event{"shell", err.Error()})
+				} else {
+					err = enc.Encode(Event{"image", base64.StdEncoding.EncodeToString(data)})
+				}
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			command := string(req.Data)
 			run, stop := context.WithTimeout(ctx, 2*time.Minute)
 			cmd := exec.CommandContext(run, "/bin/bash", "-c", command)
 			cmd.Env = []string{"HOME=" + guestHome, "USER=nyanex", "LANG=C.UTF-8", "PATH=/mnt/bin:/mnt/codex/codex-path:/usr/local/bin:/usr/bin:/bin", "HTTPS_PROXY=" + proxy, "https_proxy=" + proxy}
@@ -431,4 +449,38 @@ func (b *limitedOutput) Write(p []byte) (int, error) {
 	}
 	b.Builder.Write(p)
 	return n, nil
+}
+
+// This runs in the guest only. Never interpret a model path on the receiver.
+func readGuestImage(path string) ([]byte, error) {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join("/work", path)
+	}
+	path = filepath.Clean(path)
+	for _, base := range []string{"/work", "/tmp"} {
+		if rel, ok := strings.CutPrefix(path, base+"/"); ok {
+			root, err := os.OpenRoot(base)
+			if err != nil {
+				break
+			}
+			defer root.Close()
+			f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+			if err != nil {
+				break
+			}
+			defer f.Close()
+			st, err := f.Stat()
+			if err != nil || !st.Mode().IsRegular() {
+				break
+			}
+			if st.Size() <= MaxImageBytes {
+				data, err := io.ReadAll(io.LimitReader(f, MaxImageBytes+1))
+				if err == nil && len(data) <= MaxImageBytes {
+					return data, nil
+				}
+			}
+			return nil, errors.New("Cannot read image. Limit is 8 MiB.")
+		}
+	}
+	return nil, errors.New("Choose a readable image file in /work or /tmp.")
 }

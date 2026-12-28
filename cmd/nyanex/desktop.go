@@ -48,7 +48,7 @@ func desktop(dir string, setup bool) error {
 	go func() {
 		defer cancel()
 		scan := bufio.NewScanner(os.Stdin)
-		scan.Buffer(nil, 64<<10)
+		scan.Buffer(nil, maxChatFrame)
 		for scan.Scan() {
 			select {
 			case lines <- []byte(scan.Text()):

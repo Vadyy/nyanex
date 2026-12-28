@@ -332,7 +332,11 @@ impl Desktop {
                         }
                         // Leave unsent work intact until the user explicitly clears it.
                         if !a.composer.read(cx).value().trim().is_empty()
-                            || a.session.drafts.values().any(|d| !d.trim().is_empty())
+                            || !a.session.attachments.is_empty()
+                            || a.session
+                                .drafts
+                                .values()
+                                .any(|d| !d.text.trim().is_empty() || !d.images.is_empty())
                             || !a.inputs[4].read(cx).value().trim().is_empty()
                         {
                             a.session.error =
@@ -457,16 +461,21 @@ impl Desktop {
         }
         self.session.drafts.insert(
             self.session.chat.id.clone(),
-            self.composer.read(cx).value().to_string(),
+            Draft {
+                text: self.composer.read(cx).value().to_string(),
+                images: std::mem::take(&mut self.session.attachments),
+            },
         );
         let draft = self.session.drafts.remove(id).unwrap_or_default();
+        self.session.attachments = draft.images;
+        self.session.thumbnails.clear();
         self.session.loading = true;
         self.session.error.clear();
         self.session.tokens = Value::Null;
         self.session.menu = None;
         self.send(json!({"kind":"select","chat":id}));
         self.composer.update(cx, |i, cx| {
-            i.set_value(draft, win, cx);
+            i.set_value(draft.text, win, cx);
             i.focus(win, cx)
         });
         cx.notify()
@@ -633,23 +642,74 @@ impl Desktop {
                 .child(content.my_auto()),
         )
     }
+    fn close_preview(&mut self, win: &mut Window, cx: &mut Context<Self>) {
+        self.session.preview = None;
+        self.composer.update(cx, |i, cx| i.focus(win, cx));
+        cx.notify();
+    }
+
+    fn picture(
+        &self,
+        id: String,
+        image: Arc<Image>,
+        draft: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let size = if draft { (5., 4.) } else { (19., 12.) };
+        div()
+            .id(SharedString::from(format!("picture-{id}")))
+            .cursor_pointer()
+            .rounded_lg()
+            .overflow_hidden()
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(LINE))
+            .hover(|d| d.border_color(rgb(MAUVE)))
+            .w(rems(size.0))
+            .max_w_full()
+            .h(rems(size.1))
+            .relative()
+            .child(
+                img(image.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .aspect_ratio(size.0 / size.1),
+            )
+            .on_click(cx.listener(move |a, _, win, cx| {
+                a.session.preview = Some(Preview {
+                    id: id.clone(),
+                    image: image.clone(),
+                    loading: !draft,
+                });
+                a.dialog_focus.focus(win, cx);
+                if !draft {
+                    a.send(json!({"kind":"image","chat":a.session.chat.id,"text":id}));
+                }
+                cx.notify()
+            }))
+    }
+
     fn message(&self, i: usize, m: &Message, cx: &mut Context<Self>) -> Div {
         let wrap = col().w_full().max_w(rems(48.75)).flex_shrink_0();
-        match m.role.as_str() {
+        let body = match m.role.as_str() {
+            "image" => wrap.child(hint(m.text.clone())),
             "compact" => wrap.items_center().child(
                 row()
                     .child(icon("minimize-2"))
                     .child(hint("Context compacted")),
             ),
-            "user" => wrap.items_end().child(
-                div()
-                    .max_w(relative(0.85))
-                    .rounded_xl()
-                    .px_4()
-                    .py_3()
-                    .bg(rgb(SURFACE))
-                    .child(m.text.clone()),
-            ),
+            "user" => wrap.items_end().when(!m.text.is_empty(), |wrap| {
+                wrap.child(
+                    div()
+                        .max_w(relative(0.85))
+                        .rounded_xl()
+                        .px_4()
+                        .py_3()
+                        .bg(rgb(SURFACE))
+                        .child(m.text.clone()),
+                )
+            }),
             "summary" | "command" => {
                 let open = self.session.expanded.contains(&i);
                 let command = m.role == "command";
@@ -712,7 +772,23 @@ impl Desktop {
                         .image_source(|_| "icons/image.svg".into())
                         .on_link_click(|_, _, _, _| {}),
                 ),
-        }
+        };
+        body.when(!m.images.is_empty(), |body| {
+            body.gap_2().child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .when(m.role == "user", |d| d.justify_end())
+                    .children(m.images.iter().map(|id| {
+                        if let Some(image) = self.session.thumbnails.get(id) {
+                            self.picture(id.clone(), image.clone(), false, cx)
+                                .into_any_element()
+                        } else {
+                            hint("Image preview").h(rems(12.)).into_any_element()
+                        }
+                    })),
+            )
+        })
     }
     fn composer(&self, short: bool, cx: &mut Context<Self>) -> Div {
         let s = &self.session;
@@ -859,24 +935,78 @@ impl Desktop {
         } else if s.loading {
             area = area.child(hint(s.activity.clone()))
         }
-        area.child(
-            col()
-                .border_1()
-                .border_color(rgb(LINE))
-                .rounded_xl()
-                .bg(rgb(0x252537))
-                .p_3()
-                .gap_2()
-                .child(
-                    Textarea::new(&self.composer)
-                        .appearance(false)
-                        .bordered(false),
-                )
-                .child(bar),
-        )
-        .when(!short, |d| {
-            d.child(hint("Enter to send    ·    Shift + Enter for a new line").text_center())
+        let app = cx.weak_entity();
+        let textarea = Textarea::new(&self.composer)
+            .readonly(s.sending_images)
+            .on_paste(move |item, _, cx| {
+                app.update(cx, |a, cx| {
+                    let consumed = a.session.paste_images(item);
+                    if consumed {
+                        cx.notify()
+                    }
+                    consumed
+                })
+                .unwrap_or(false)
+            })
+            .appearance(false)
+            .bordered(false);
+        let box_area = col()
+            .border_1()
+            .border_color(rgb(LINE))
+            .rounded_xl()
+            .bg(rgb(0x252537))
+            .p_3()
+            .gap_2()
+            .when(!s.attachments.is_empty(), |d| {
+                d.child(self.draft_images(cx))
+            })
+            .child(textarea)
+            .child(bar);
+        area.child(box_area).when(!short, |d| {
+            let label = if s.supports_images {
+                "Enter to send    ·    Shift + Enter for a new line    ·    Ctrl + V to paste an image"
+            } else {
+                "Enter to send    ·    Shift + Enter for a new line"
+            };
+            d.child(hint(label).text_center())
         })
+    }
+
+    fn draft_images(&self, cx: &mut Context<Self>) -> Div {
+        let pictures = self
+            .session
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(i, image)| {
+                let remove = div()
+                    .id(("remove", i))
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .p_1()
+                    .occlude()
+                    .cursor_pointer()
+                    .rounded_full()
+                    .bg(rgb(SURFACE))
+                    .hover(|d| d.bg(rgb(LINE)))
+                    .child(icon("x"))
+                    .tooltip(|w, cx| Tooltip::new("Remove image").build(w, cx))
+                    .on_click(cx.listener(move |a, _, win, cx| {
+                        cx.stop_propagation();
+                        if !a.session.sending_images && i < a.session.attachments.len() {
+                            a.session.attachments.remove(i);
+                            a.session.error.clear();
+                            a.composer.update(cx, |i, cx| i.focus(win, cx));
+                            cx.notify()
+                        }
+                    }));
+                div()
+                    .relative()
+                    .child(self.picture(format!("draft-{i}"), image.clone(), true, cx))
+                    .when(!self.session.sending_images, |d| d.child(remove))
+            });
+        row().flex_wrap().children(pictures)
     }
     fn details(&self) -> Div {
         let s = &self.session;
@@ -962,8 +1092,13 @@ impl Render for Desktop {
                     }
                 }),
             )
-            .capture_key_down(cx.listener(|a, e: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|a, e: &KeyDownEvent, win, cx| {
                 if e.keystroke.key == "escape" {
+                    if a.session.preview.is_some() {
+                        a.close_preview(win, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     if a.session.edit.as_ref().is_some_and(|e| !e.waiting) {
                         a.session.edit = None;
                         a.session.error.clear();
@@ -976,6 +1111,47 @@ impl Render for Desktop {
                     cx.notify()
                 }
             }));
+        if let Some(preview) = &s.preview {
+            let image = preview.image.clone();
+            return root.track_focus(&self.dialog_focus).child(
+                col()
+                    .size_full()
+                    .p_4()
+                    .gap_3()
+                    .child(
+                        row()
+                            .child(hint(if preview.loading {
+                                "Loading original…"
+                            } else {
+                                "Image preview"
+                            }))
+                            .child(div().flex_1())
+                            .when(
+                                !preview.loading
+                                    && !preview.id.starts_with("draft-")
+                                    && !s.sending_images
+                                    && !s.closed,
+                                |d| {
+                                    d.child(
+                                        button("attach-image", "image", "Attach to message")
+                                            .on_click(cx.listener(move |a, _, win, cx| {
+                                                a.session.paste_images(&ClipboardItem::new_image(
+                                                    &image,
+                                                ));
+                                                a.close_preview(win, cx);
+                                            })),
+                                    )
+                                },
+                            )
+                            .child(
+                                button("close-preview", "x", "Close").on_click(
+                                    cx.listener(|a, _, win, cx| a.close_preview(win, cx)),
+                                ),
+                            ),
+                    )
+                    .child(img(preview.image.clone()).w_full().flex_1().min_h_0()),
+            );
+        }
         if let Some(e) = &s.edit {
             return root
                 .track_focus(&self.dialog_focus)

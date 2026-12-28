@@ -191,7 +191,8 @@ func TestProjectLifecycle(t *testing.T) {
 	}
 	disk := filepath.Join(dir, "projects", temp, "project.qcow2")
 	chat := filepath.Join(dir, "chats", temp+".json")
-	for _, file := range []string{disk, chat} {
+	picture := filepath.Join(dir, "chats", temp+".images", "chat", "image")
+	for _, file := range []string{disk, chat, picture} {
 		if e = os.MkdirAll(filepath.Dir(file), 0700); e != nil {
 			t.Fatal(e)
 		}
@@ -215,7 +216,7 @@ func TestProjectLifecycle(t *testing.T) {
 	if _, e = c.call("projects/delete", &Action{Project: temp, Name: "temporary"}); e == nil {
 		t.Fatal("stale deletion")
 	}
-	for _, file := range []string{disk, chat} {
+	for _, file := range []string{disk, chat, picture} {
 		if _, e = os.Stat(file); e != nil {
 			t.Fatal(e)
 		}
@@ -223,7 +224,7 @@ func TestProjectLifecycle(t *testing.T) {
 	if _, e = c.call("projects/delete", &Action{Project: temp, Name: "renamed"}); e != nil {
 		t.Fatal(e)
 	}
-	for _, file := range []string{disk, chat} {
+	for _, file := range []string{disk, chat, picture} {
 		if _, e = os.Stat(file); !os.IsNotExist(e) {
 			t.Fatal("data left", file, e)
 		}
