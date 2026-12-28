@@ -1,0 +1,12 @@
+https://mirror.osbeck.com/archlinux/core/os/x86_64/glibc-2.44+r95+ga19add984c22-1-x86_64.pkg.tar.zst be03bd0d30cc6acd155a542bb4f8cf42f095903598ebacf683b0af939df5743e
+https://mirror.osbeck.com/archlinux/core/os/x86_64/libgcc-16.2.1+r23+gd564253eb6c8-1-x86_64.pkg.tar.zst 7367dad49fc3229bde804816d412ab77306d433b1f92e4126b8b3ba3502c67d6
+https://mirror.osbeck.com/archlinux/core/os/x86_64/libffi-3.8.3-1-x86_64.pkg.tar.zst d6711cc887a99b09f6d925f38a22290c44d3742bc897a8c1f2102c4d8025bc40
+https://mirror.osbeck.com/archlinux/core/os/x86_64/expat-2.11.0-1-x86_64.pkg.tar.zst 56376e57f46331bf7ebee2e0ccf2773a0683e3fff6fbd92c36613e665f4ca715
+https://mirror.osbeck.com/archlinux/extra/os/x86_64/libxau-1.0.12-1-x86_64.pkg.tar.zst 605c8b059c36792f4e0cc235acadf39d0762df6c7878825a1be01a00ae7ea21e
+https://mirror.osbeck.com/archlinux/extra/os/x86_64/libxcb-1.17.0-1-x86_64.pkg.tar.zst 2b2e7ac64b1d56c08a227c10bcab179605f2773f31db0a8c89f49f4e5b2f1292
+https://mirror.osbeck.com/archlinux/extra/os/x86_64/libxdmcp-1.1.5-2-x86_64.pkg.tar.zst 623c957c2fd4b427a0f5a531da44931f9f66521391ee0bd0e635479947036b65
+https://mirror.osbeck.com/archlinux/extra/os/x86_64/libxkbcommon-1.13.3-1-x86_64.pkg.tar.zst 63f6bf09c0eaa06f9c8bc4d3674a69ce88b7d84871c5d37604e4fd718165b6f2
+https://mirror.osbeck.com/archlinux/extra/os/x86_64/libxkbcommon-x11-1.13.3-1-x86_64.pkg.tar.zst 4598123e780a5cd13264318ef7366051a7132ebce9f7173383e323adb6da5008
+https://mirror.osbeck.com/archlinux/extra/os/x86_64/vulkan-icd-loader-1.4.370.0-1-x86_64.pkg.tar.zst 1e5539cdd1b7efa4921071c26c6a11b2628f2324216ad5d4bb1f26c6b9c4257e
+https://mirror.osbeck.com/archlinux/extra/os/x86_64/wayland-1.26.0-1-x86_64.pkg.tar.zst 0bf83ec9dd5b9e4037e7fd7d5ded70838bb50f82aa43e8280c8c0025c92804a9
+https://mirror.osbeck.com/archlinux/extra/os/x86_64/xkeyboard-config-2.49-1-any.pkg.tar.zst 79827e026c2d0fd52a8d3dfa3fa75d990cf5ff3b93b73ff95c9d6b19037df340

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Reuse only verified package archives. Extract into a fresh staging directory.
+cache=${1:?missing package cache}
+stage=${2:?missing staging directory}
+mkdir -p "$cache" "$stage"
+partial=$(mktemp "$cache/.download.XXXXXXXX")
+trap 'rm -f -- "$partial"' EXIT
+fetch() {
+  curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 "$1" -o "$partial"
+}
+while read -r url hash; do
+  file=${url##*/}
+  pkg="$cache/$file"
+  if ! echo "$hash  $pkg" | sha256sum -c --status 2>/dev/null; then
+    fetch "$url" || fetch "https://archive.archlinux.org/packages/${file:0:1}/${file%%-[0-9]*}/$file"
+    echo "$hash  $partial" | sha256sum -c -
+    mv -f -- "$partial" "$pkg"
+    partial=$(mktemp "$cache/.download.XXXXXXXX")
+  fi
+  bsdtar -xf "$pkg" -C "$stage" usr
+done < "$(dirname "$0")/desktop-runtime.lock"

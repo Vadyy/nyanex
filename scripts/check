@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+for script in scripts/build-* scripts/check scripts/fetch-desktop-runtime cmd/nyanex/setup-worker.sh internal/worker/*.sh; do
+  bash -n "$script"
+done
+unformatted=$(gofmt -l cmd internal)
+if [[ -n $unformatted ]]; then
+  printf 'Run gofmt on these files\n%s\n' "$unformatted" >&2
+  exit 1
+fi
+go mod verify
+go mod tidy -diff
+go vet -buildvcs=false ./...
+go test -race -buildvcs=false ./...
+CGO_ENABLED=0 go build -buildvcs=false -trimpath -o /dev/null ./cmd/nyanex
+cd desktop
+cargo fmt --check
+cargo clippy --locked --all-targets --no-deps -- -D warnings
+cargo test --locked
+cargo build --locked

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ $# == 1 && $1 =~ ^[1-9][0-9]*$ && $(uname -m) == x86_64 ]] || { echo "Usage: scripts/build-desktop-release BUILD_NUMBER (Linux x86-64)" >&2; exit 2; }
+dest="bin/releases/$1"
+mkdir -p "$dest"
+# Only one build may supply the go:embed payload at a time.
+exec 9>bin/desktop-release.lock
+flock -n 9 || { echo "Another desktop release is in progress" >&2; exit 1; }
+bundle="$PWD/cmd/nyanex/desktop.zip"
+[[ ! -e $bundle ]] || { echo "Desktop bundle already exists" >&2; exit 1; }
+stage=$(mktemp -d "$PWD/$dest/.build.XXXXXXXX")
+trap 'rm -rf -- "$stage"; rm -f -- "$bundle"' EXIT
+tmp="$stage/payload"
+mkdir "$tmp"
+scripts/fetch-desktop-runtime "${NYANEX_RUNTIME_CACHE:-$PWD/bin/runtime-cache}" "$stage/runtime"
+runtime="$stage/runtime/usr"
+(cd desktop && cargo test --locked --target-dir target)
+scripts/build-gui-release
+install -m755 desktop/target/release/nyanex-gui "$tmp/nyanex-gui"
+for lib in ld-linux-x86-64.so.2 libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libgcc_s.so.1 libffi.so.8 libexpat.so.1 libXau.so.6 libXdmcp.so.6 libxcb.so.1 libxcb-xkb.so.1 libxkbcommon.so.0 libxkbcommon-x11.so.0 libvulkan.so.1 libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1; do
+  cp -L "$runtime/lib/$lib" "$tmp/"
+done
+cp -rL "$runtime/share/xkeyboard-config-2" "$tmp/xkb"
+cp -rL "$runtime/share/licenses" "$tmp/licenses"
+cp LICENSE THIRD_PARTY.md scripts/desktop-runtime.lock "$tmp/licenses/"
+(cd "$tmp" && zip -q -D -r "$bundle" .)
+out="$stage/nyanex-linux-amd64"
+CGO_ENABLED=0 go build -tags desktopbundle -buildvcs=false -trimpath \
+  -ldflags="-s -w -X main.buildTag=nyanex.release/$1/end" -o "$out" ./cmd/nyanex
+[[ $(stat -c%s "$out") -le 67108864 ]] || { echo "Exceeds standalone updater limit" >&2; exit 1; }
+"$out" --version
+mv -f -- "$out" "$dest/nyanex-linux-amd64"
+du -h "$dest/nyanex-linux-amd64"

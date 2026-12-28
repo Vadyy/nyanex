@@ -1,0 +1,48 @@
+#cloud-config
+users:
+  - name: nyanex
+    lock_passwd: true
+    shell: /usr/sbin/nologin
+ssh_pwauth: false
+disable_root: true
+growpart:
+  mode: auto
+  devices: ['/']
+resize_rootfs: true
+write_files:
+  # Ubuntu 24.04 restricts user namespaces by default. Allow only the
+  # pinned bubblewrap executable mounted from the read-only tool CD.
+  - path: /etc/apparmor.d/nyanex-bwrap
+    permissions: '0644'
+    content: |
+      abi <abi/4.0>,
+      profile nyanex-bwrap /mnt/codex/codex-resources/bwrap flags=(unconfined) {
+        userns,
+      }
+  - path: /usr/local/sbin/nyanex-boot
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      set -eu
+      mountpoint -q /mnt || mount -o ro,exec /dev/sr0 /mnt
+      if [ -x /mnt/codex/codex-resources/bwrap ]; then
+        apparmor_parser -r /etc/apparmor.d/nyanex-bwrap
+      fi
+      install -d -o nyanex -g nyanex /work
+      chown nyanex /dev/virtio-ports/org.nyanex.worker
+      runuser -u nyanex -- /mnt/nyanex guest
+  - path: /etc/systemd/system/nyanex-worker.service
+    content: |
+      [Unit]
+      Description=Nyanex project worker
+      After=network-online.target
+      Wants=network-online.target
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/nyanex-boot
+      ExecStopPost=/usr/bin/systemctl --no-block poweroff
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - [systemctl, daemon-reload]
+  - [systemctl, enable, --now, --no-block, nyanex-worker.service]

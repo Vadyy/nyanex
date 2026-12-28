@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 1 || ! $1 =~ ^[1-9][0-9]*$ ]]; then
+  echo "Usage: scripts/build-client-release BUILD_NUMBER" >&2
+  exit 2
+fi
+cd "$(dirname "$0")/.."
+dest="bin/terminal-releases/$1"
+mkdir -p "$dest"
+for arch in amd64 arm64; do
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -buildvcs=false -trimpath \
+    -ldflags="-s -w -X main.buildTag=nyanex.release/$1/end" \
+    -o "$dest/nyanex-linux-$arch" ./cmd/nyanex
+done
+echo "Standalone client builds are in $dest"

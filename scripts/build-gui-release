@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../desktop"
+# Keep local checkout and registry paths out of diagnostics in distributed clients.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=desktop --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+cargo build --release --locked --target-dir target

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p bin/desktop
+CGO_ENABLED=0 go build -buildvcs=false -trimpath -o bin/desktop/nyanex ./cmd/nyanex
+(
+  cd desktop
+  cargo build --locked --target-dir target
+  install -m755 target/debug/nyanex-gui ../bin/desktop/nyanex-gui.tmp.$$
+  mv -f ../bin/desktop/nyanex-gui.tmp.$$ ../bin/desktop/nyanex-gui
+)
+echo "Launch with bin/desktop/nyanex"
